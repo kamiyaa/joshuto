@@ -58,7 +58,7 @@ pub fn str_to_key(s: &str) -> Option<Key> {
         let ch = s.chars().nth("alt+".len());
         let key = ch.map(Key::Alt);
         return key;
-    } else if s.len() == 1 {
+    } else if s.chars().count() == 1 {
         let ch = s.chars().next();
         let key = ch.map(Key::Char);
         return key;
@@ -72,5 +72,33 @@ pub fn str_to_mouse(s: &str) -> Option<MouseEvent> {
         "scroll_up" => Some(MouseEvent::Press(MouseButton::WheelUp, 0, 0)),
         "scroll_down" => Some(MouseEvent::Press(MouseButton::WheelDown, 0, 0)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::str_to_key;
+    use ratatui::termion::event::Key;
+
+    #[test]
+    fn single_ascii_char() {
+        assert_eq!(str_to_key("j"), Some(Key::Char('j')));
+    }
+
+    #[test]
+    fn single_multibyte_char() {
+        // `ñ` is two bytes in UTF-8; it should still parse as a single-char keybind.
+        assert_eq!(str_to_key("ñ"), Some(Key::Char('ñ')));
+        assert_eq!(str_to_key("é"), Some(Key::Char('é')));
+        assert_eq!(str_to_key("あ"), Some(Key::Char('あ')));
+        assert_eq!(str_to_key("ctrl+ñ"), Some(Key::Ctrl('ñ')));
+        assert_eq!(str_to_key("alt+ñ"), Some(Key::Alt('ñ')));
+    }
+
+    #[test]
+    fn multiple_chars_are_not_a_single_key() {
+        assert_eq!(str_to_key("ab"), None);
+        assert_eq!(str_to_key("ññ"), None);
+        assert_eq!(str_to_key(""), None);
     }
 }
