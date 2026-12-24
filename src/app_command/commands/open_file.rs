@@ -4,6 +4,7 @@ use crate::app_command::commands::{quit, reload};
 use crate::config::AppConfig;
 use crate::config::ProgramEntry;
 use crate::error::{AppError, AppErrorCode, AppResult};
+use crate::fs::{AppDirEntry, AppDirectoryList};
 use crate::state::AppState;
 use crate::ui::views::DummyListener;
 use crate::ui::views::TuiTextField;
@@ -201,28 +202,31 @@ pub fn open(app_state: &mut AppState, backend: &mut AppBackend) -> AppResult {
     Ok(())
 }
 
-/// Implements `open_with` with an explicit index: opens the selected files with the
-/// `index`-th configured program for their type.
+/// Returns the entries an `open_with` command acts on: the selected entries, or the entry under
+/// the cursor when nothing is selected.
+fn _open_with_entries(list: Option<&AppDirectoryList>) -> Vec<AppDirEntry> {
+    list.map_or_else(Vec::new, |list| {
+        list.selected_or_current().into_iter().cloned().collect()
+    })
+}
+
+/// Implements `open_with` with an explicit index: opens the selected files, or the entry under
+/// the cursor if none are selected, with the `index`-th configured program for their type.
 pub fn open_with_index(
     app_state: &mut AppState,
     backend: &mut AppBackend,
     index: usize,
 ) -> AppResult {
-    let paths = app_state
-        .state
-        .tab_state
-        .curr_tab_ref()
-        .curr_list_ref()
-        .map_or(vec![], |s| s.iter_selected().cloned().collect());
+    let entries = _open_with_entries(app_state.state.tab_state.curr_tab_ref().curr_list_ref());
 
-    if paths.is_empty() {
+    if entries.is_empty() {
         return Err(AppError::new(
             AppErrorCode::Io,
             String::from("No files selected"),
         ));
     }
-    let files: Vec<&str> = paths.iter().map(|e| e.file_name()).collect();
-    let options = _get_options(paths[0].file_path(), &app_state.config);
+    let files: Vec<&str> = entries.iter().map(|e| e.file_name()).collect();
+    let options = _get_options(entries[0].file_path(), &app_state.config);
 
     if index >= options.len() {
         return Err(AppError::new(
@@ -237,35 +241,75 @@ pub fn open_with_index(
 }
 
 /// Implements `open_with` in interactive mode: always prompts for which program to open the
-/// selected files with, regardless of any working configured default.
+/// selected files (or the entry under the cursor if none are selected) with, regardless of any
+/// working configured default.
 pub fn open_with_interactive(app_state: &mut AppState, backend: &mut AppBackend) -> AppResult {
-    let mut paths = app_state
-        .state
-        .tab_state
-        .curr_tab_ref()
-        .curr_list_ref()
-        .map_or(vec![], |s| s.iter_selected().cloned().collect());
+    let entries = _open_with_entries(app_state.state.tab_state.curr_tab_ref().curr_list_ref());
 
-    if paths.is_empty() {
-        match app_state
-            .state
-            .tab_state
-            .curr_tab_ref()
-            .curr_list_ref()
-            .and_then(|s| s.curr_entry_ref())
-        {
-            Some(entry) => {
-                paths.push(entry.clone());
-            }
-            None => {
-                let err = AppError::new(AppErrorCode::Io, "No files selected".to_string());
-                return Err(err);
-            }
-        }
+    if entries.is_empty() {
+        let err = AppError::new(AppErrorCode::Io, "No files selected".to_string());
+        return Err(err);
     }
-    let files: Vec<&str> = paths.iter().map(|e| e.file_name()).collect();
-    let options = _get_options(paths[0].file_path(), &app_state.config);
+    let files: Vec<&str> = entries.iter().map(|e| e.file_name()).collect();
+    let options = _get_options(entries[0].file_path(), &app_state.config);
 
     _open_with_helper(app_state, backend, options, &files)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{DisplayOption, TabDisplayOption};
+    use std::path::PathBuf;
+
+    fn make_list(entries: &[&str]) -> (PathBuf, AppDirectoryList) {
+        let dir = std::env::temp_dir().join(format!("joshuto-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in entries {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let list = AppDirectoryList::from_path(
+            dir.clone(),
+            &DisplayOption::default(),
+            &TabDisplayOption::default(),
+        )
+        .unwrap();
+        (dir, list)
+    }
+
+    fn names(entries: &[AppDirEntry]) -> Vec<&str> {
+        entries.iter().map(|e| e.file_name()).collect()
+    }
+
+    #[test]
+    fn open_with_entries_falls_back_to_entry_under_cursor() {
+        let (dir, mut list) = make_list(&["a", "b", "c"]);
+        let b = list.get_index_from_name("b").unwrap();
+        list.index = Some(b);
+
+        let entries = _open_with_entries(Some(&list));
+        assert_eq!(names(&entries), ["b"]);
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn open_with_entries_prefers_explicit_selection() {
+        let (dir, mut list) = make_list(&["a", "b", "c"]);
+        let b = list.get_index_from_name("b").unwrap();
+        let c = list.get_index_from_name("c").unwrap();
+        list.index = Some(b);
+        list.contents[c].set_permanent_selected(true);
+
+        let entries = _open_with_entries(Some(&list));
+        assert_eq!(names(&entries), ["c"]);
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn open_with_entries_is_empty_without_a_listing() {
+        assert!(_open_with_entries(None).is_empty());
+    }
 }
