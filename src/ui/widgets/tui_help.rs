@@ -129,13 +129,15 @@ pub fn get_raw_keymap_table<'a>(
         let key = key_event_to_string(event);
         let (command, comment) = match bind {
             KeyEventAction::Base {
-                commands,
+                commands: _,
+                command_strings,
                 description: Some(desc),
-            } => (format!("{}", commands[0]), desc.as_str()),
+            } => (command_strings.join("; "), desc.as_str()),
             KeyEventAction::Base {
                 commands,
+                command_strings,
                 description: None,
-            } => (format!("{}", commands[0]), commands[0].comment()),
+            } => (command_strings.join("; "), commands[0].comment()),
             KeyEventAction::Recursive(sub_keymap) => {
                 let mut sub_rows = get_raw_keymap_table(sub_keymap, "", sort_by);
                 for _ in 0..sub_rows.len() {
@@ -190,5 +192,39 @@ fn key_event_to_string(event: &Event) -> String {
             _ => "".to_string(),
         },
         _ => "".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::get_raw_keymap_table;
+    use crate::config::AppKeybindConfig;
+
+    #[test]
+    fn help_table_shows_command_arguments_from_keymap() {
+        let keymap = AppKeybindConfig::try_default().unwrap();
+        let rows = get_raw_keymap_table(&keymap.default_view, "", 1);
+        let command_for = |key: &str| {
+            rows.iter()
+                .find(|row| row[0] == key)
+                .unwrap_or_else(|| panic!("missing key {key}"))[1]
+                .clone()
+        };
+
+        assert_eq!(command_for("Ctrl+t"), "new_tab");
+        assert_eq!(command_for("Alt+t"), "new_tab --cursor");
+        assert_eq!(command_for("T"), "new_tab --current");
+        assert_eq!(command_for("Q"), "quit --output-current-directory");
+        assert_eq!(command_for("1"), "numbered_command 1");
+    }
+
+    #[test]
+    fn help_table_search_matches_command_arguments() {
+        let keymap = AppKeybindConfig::try_default().unwrap();
+        let rows = get_raw_keymap_table(&keymap.default_view, "--cursor", 1);
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], "Alt+t");
+        assert_eq!(rows[0][1], "new_tab --cursor");
     }
 }
