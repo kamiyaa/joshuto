@@ -4,6 +4,7 @@ use std::path::{self, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Mutex;
+use std::time::SystemTime;
 use std::{io, thread};
 
 use allmytoes::{ThumbSize, AMT};
@@ -16,6 +17,7 @@ use ratatui_image::Resize;
 use crate::config::AppConfig;
 use crate::config::PreviewOption;
 use crate::state::AppState;
+use crate::tasks::preview::preview_file::source_modified;
 use crate::tasks::{AppEvent, PreviewData};
 use crate::tasks::{FilePreview, PreviewFileState};
 use crate::ui::{views, AppBackend, PreviewArea};
@@ -38,7 +40,7 @@ pub struct PreviewState {
     // hashmap of cached previews
     pub previews: FilePreviewMetadata,
     pub image_preview: Option<(PathBuf, Box<Protocol>)>,
-    pub sender_script: Sender<(PathBuf, Rect)>,
+    pub sender_script: Sender<(PathBuf, Rect, Option<SystemTime>)>,
     pub sender_image: Option<Sender<(PathBuf, Rect)>>,
     // for telling main thread when previews are ready
     pub event_tx: Sender<AppEvent>,
@@ -54,15 +56,16 @@ impl PreviewState {
         xdg_thumb_size: ThumbSize,
         event_tx: Sender<AppEvent>,
     ) -> PreviewState {
-        let (sender_script, receiver) = mpsc::channel::<(PathBuf, Rect)>();
+        let (sender_script, receiver) = mpsc::channel::<(PathBuf, Rect, Option<SystemTime>)>();
         let thread_script_event_tx = event_tx.clone();
         thread::spawn(move || {
             if let Some(ref script) = script {
-                for (path, rect) in receiver {
+                for (path, rect, cached_modified) in receiver {
                     PreviewState::spawn_command(
-                        path.clone(),
+                        path,
                         script.to_path_buf(),
                         rect,
+                        cached_modified,
                         thread_script_event_tx.clone(),
                     );
                 }
@@ -121,18 +124,24 @@ impl PreviewState {
         }
     }
 
-    /// Kicks off loading both the image and script preview for `path`, skipping the script
-    /// preview if one is already cached or loading.
+    /// Kicks off loading both the image and script preview for `path`. A cached script preview is
+    /// re-checked against the source file's mtime and regenerated if the file changed.
     pub fn load_preview(&mut self, config: &AppConfig, backend: &AppBackend, path: path::PathBuf) {
         // always load image without cache
         self.set_image_preview(None);
         self.load_preview_image(config, backend, path.clone());
 
-        let previews = &mut self.previews;
-        if previews.get(path.as_path()).is_none() {
+        if !self.previews.contains_key(path.as_path()) {
             // add to loading state
-            previews.insert(path.clone(), PreviewFileState::Loading);
-            self.load_preview_script(config, backend, path);
+            self.previews
+                .insert(path.clone(), PreviewFileState::Loading);
+            self.load_preview_script(config, backend, path, None);
+            return;
+        }
+
+        if let Some(PreviewFileState::Success(preview)) = self.previews.get(path.as_path()) {
+            let cached_modified = preview.modified;
+            self.load_preview_script(config, backend, path, Some(cached_modified));
         }
     }
 
@@ -140,8 +149,14 @@ impl PreviewState {
         path: PathBuf,
         script: PathBuf,
         rect: Rect,
+        cached_modified: Option<SystemTime>,
         thread_event_tx: Sender<AppEvent>,
     ) {
+        let modified = source_modified(&path);
+        if cached_modified == Some(modified) {
+            return;
+        }
+
         let output = Command::new(script)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -156,7 +171,7 @@ impl PreviewState {
         let res = match output {
             Ok(output) => {
                 if output.status.success() {
-                    let preview = FilePreview::from(output);
+                    let preview = FilePreview::from_output(output, modified);
                     AppEvent::PreviewFile {
                         path,
                         res: Ok(PreviewData::Script(Box::new(preview))),
@@ -194,10 +209,11 @@ impl PreviewState {
         config: &AppConfig,
         backend: &AppBackend,
         path: path::PathBuf,
+        cached_modified: Option<SystemTime>,
     ) {
         if let Err(err) = Self::backend_rect(config, backend).and_then(|rect| {
             self.sender_script
-                .send((path.clone(), rect))
+                .send((path.clone(), rect, cached_modified))
                 .map_err(Self::map_io_err)
         }) {
             let ev = AppEvent::PreviewFile {
@@ -344,5 +360,83 @@ pub fn remove_external_preview(app_state: &mut AppState) {
     if app_state.state.preview_state.preview_area.take().is_some() {
         let preview_options = &app_state.config.preview_options;
         call_preview_removed_hook(preview_options);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    use ratatui::layout::Rect;
+
+    use super::*;
+
+    fn next_preview(rx: &mpsc::Receiver<AppEvent>) -> FilePreview {
+        match rx.try_recv().expect("expected a preview event") {
+            AppEvent::PreviewFile {
+                res: Ok(PreviewData::Script(preview)),
+                ..
+            } => *preview,
+            event => panic!("unexpected event: {event:?}"),
+        }
+    }
+
+    #[test]
+    fn file_preview_reloads_after_source_changes() {
+        let dir =
+            std::env::temp_dir().join(format!("joshuto-preview-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+
+        let file = dir.join("file.txt");
+        fs::write(&file, "first").unwrap();
+
+        let script = dir.join("preview.sh");
+        fs::write(&script, "#!/bin/sh\ncat \"$2\"\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let rect = Rect::new(0, 0, 80, 24);
+
+        // Initial load generates the preview and records the source file's mtime.
+        PreviewState::spawn_command(file.clone(), script.clone(), rect, None, tx.clone());
+        let first = next_preview(&rx);
+        assert_eq!(first.output, "first");
+        let original_modified = source_modified(&file);
+        assert_eq!(first.modified, original_modified);
+
+        // Re-checking an unchanged file does not regenerate the preview.
+        PreviewState::spawn_command(
+            file.clone(),
+            script.clone(),
+            rect,
+            Some(original_modified),
+            tx.clone(),
+        );
+        assert!(rx.try_recv().is_err());
+
+        // Editing the file regenerates the cached preview and records the new mtime.
+        fs::write(&file, "second").unwrap();
+        let changed_modified = original_modified + Duration::from_secs(1);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(changed_modified)
+            .unwrap();
+
+        PreviewState::spawn_command(
+            file.clone(),
+            script.clone(),
+            rect,
+            Some(original_modified),
+            tx,
+        );
+        let second = next_preview(&rx);
+        assert_eq!(second.output, "second");
+        assert_eq!(second.modified, changed_modified);
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
