@@ -13,6 +13,8 @@ pub enum KeyEventAction {
     /// The key event directly runs `commands`.
     Base {
         commands: Vec<AppCommand>,
+        /// Original command strings from the config, kept for display in the help view.
+        command_strings: Vec<String>,
         description: Option<String>,
     },
     /// The key event is the first of a multi-key sequence; look up the next key here.
@@ -24,10 +26,12 @@ impl std::fmt::Display for KeyEventAction {
         match self {
             KeyEventAction::Base {
                 commands: _,
+                command_strings: _,
                 description: Some(desc),
             } => write!(f, "{}", desc),
             KeyEventAction::Base {
                 commands,
+                command_strings: _,
                 description: None,
             } => {
                 for cmd in commands {

@@ -23,25 +23,22 @@ pub fn command_keymaps_vec_to_map(keymaps: &[CommandKeymapRaw]) -> HashMap<Event
             eprintln!("Keymap `commands` cannot be empty");
             continue;
         }
-        let commands: Vec<AppCommand> = match &keymap.command {
+        let command_strings: Vec<String> = match &keymap.command {
             Some(command) => vec![command.clone()],
             None => keymap.commands.clone(),
-        }
-        .iter()
-        .filter_map(|cmd_str| match AppCommand::from_str(cmd_str) {
-            Ok(s) => Some(s),
-            Err(err) => {
-                eprintln!("Keymap error: {:?}", err);
-                None
-            }
-        })
-        .collect();
-
-        let expected_len = if keymap.command.is_none() {
-            keymap.commands.len()
-        } else {
-            1
         };
+        let commands: Vec<AppCommand> = command_strings
+            .iter()
+            .filter_map(|cmd_str| match AppCommand::from_str(cmd_str) {
+                Ok(s) => Some(s),
+                Err(err) => {
+                    eprintln!("Keymap error: {:?}", err);
+                    None
+                }
+            })
+            .collect();
+
+        let expected_len = command_strings.len();
 
         if commands.len() != expected_len {
             eprintln!("Failed to parse commands: {:?}", keymap.commands);
@@ -60,9 +57,13 @@ pub fn command_keymaps_vec_to_map(keymaps: &[CommandKeymapRaw]) -> HashMap<Event
         }
 
         let command_description = keymap.description.to_owned();
-        if let Err(err) =
-            insert_keycommand(&mut hashmap, commands, command_description, &key_events)
-        {
+        if let Err(err) = insert_keycommand(
+            &mut hashmap,
+            commands,
+            command_strings,
+            command_description,
+            &key_events,
+        ) {
             let error_msg = "Failed to insert keybinding";
             tracing::error!(?err, ?key_events, "{error_msg}");
             eprintln!("{error_msg} {:?}: {err}", keymap.keys);
@@ -74,6 +75,7 @@ pub fn command_keymaps_vec_to_map(keymaps: &[CommandKeymapRaw]) -> HashMap<Event
 fn insert_keycommand(
     keymap: &mut KeyMapping,
     commands: Vec<AppCommand>,
+    command_strings: Vec<String>,
     description: Option<String>,
     events: &[Event],
 ) -> AppResult {
@@ -95,6 +97,7 @@ fn insert_keycommand(
             }
             Entry::Vacant(entry) => entry.insert(KeyEventAction::Base {
                 commands,
+                command_strings,
                 description,
             }),
         };
@@ -104,7 +107,7 @@ fn insert_keycommand(
     match keymap.entry(event) {
         Entry::Occupied(mut entry) => match entry.get_mut() {
             KeyEventAction::Recursive(ref mut m) => {
-                insert_keycommand(m, commands, description, &events[1..])
+                insert_keycommand(m, commands, command_strings, description, &events[1..])
             }
             _ => {
                 let error_msg = "Ambiguous keybindings";
@@ -117,7 +120,13 @@ fn insert_keycommand(
         },
         Entry::Vacant(entry) => {
             let mut new_map = KeyMapping::new();
-            let result = insert_keycommand(&mut new_map, commands, description, &events[1..]);
+            let result = insert_keycommand(
+                &mut new_map,
+                commands,
+                command_strings,
+                description,
+                &events[1..],
+            );
             if result.is_ok() {
                 let composite_command = KeyEventAction::Recursive(new_map);
                 entry.insert(composite_command);
