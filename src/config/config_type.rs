@@ -72,9 +72,10 @@ impl ConfigType {
         match self {
             Self::App => Some(DEFAULT_APP_CONFIG),
             Self::Keymap => Some(DEFAULT_KEYMAP_CONFIG),
+            Self::Mimetype => Some(DEFAULT_MIMETYPE_CONFIG),
             Self::Theme => Some(DEFAULT_THEME_CONFIG),
             Self::Icons => Some(DEFAULT_ICON_CONFIG),
-            Self::Mimetype | Self::Preview | Self::Bookmarks => None,
+            Self::Preview | Self::Bookmarks => None,
         }
     }
 }
