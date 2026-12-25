@@ -1,4 +1,5 @@
 use std::fmt::Debug;
+use std::path::Path;
 use std::{process::Output, time};
 
 /// Status of a file preview: still being generated, failed, or ready to display.
@@ -25,19 +26,26 @@ pub struct FilePreview {
     pub status: std::process::ExitStatus,
     pub output: String,
     pub index: usize,
-    pub _modified: time::SystemTime,
+    /// Mtime of the previewed file when its preview was generated.
+    pub modified: time::SystemTime,
 }
 
-impl std::convert::From<Output> for FilePreview {
-    fn from(output: Output) -> Self {
+/// Returns the previewed file's mtime, or the epoch if it cannot be read.
+pub fn source_modified(path: &Path) -> time::SystemTime {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .unwrap_or(time::SystemTime::UNIX_EPOCH)
+}
+
+impl FilePreview {
+    pub(crate) fn from_output(output: Output, modified: time::SystemTime) -> Self {
         let s = String::from_utf8_lossy(&output.stdout).to_string();
         let s2 = s.replace('\t', "        ");
         let status = output.status;
-        let modified = time::SystemTime::now();
         Self {
             status,
             output: s2,
-            _modified: modified,
+            modified,
             index: 0,
         }
     }
